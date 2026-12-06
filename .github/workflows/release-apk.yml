@@ -36,17 +36,19 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Accept Android SDK licenses
-        run: |
-          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          fi
-
       - name: Set up Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMGR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses > /dev/null || true
+          fi
+          yes | flutter doctor --android-licenses > /dev/null || true
 
       - name: Cache persistent fallback keystore
         if: ${{ env.HAS_RELEASE_KEYSTORE != 'true' }}
@@ -93,8 +95,8 @@ jobs:
         run: |
           set -o pipefail
           if ! flutter build apk --release 2>&1 | tee build_apk.log; then
-            ERR=$(grep -E "FAILURE|What went wrong|Error:|Exception|> " build_apk.log | tail -n 30 | tr '\n' ' ')
-            [ -z "$ERR" ] && ERR=$(tail -n 30 build_apk.log | tr '\n' ' ')
+            ERR=$(awk '/What went wrong:/,/^BUILD FAILED/' build_apk.log | head -n 40 | tr '\r\n' '  ')
+            [ -z "$ERR" ] && ERR=$(tail -n 40 build_apk.log | tr '\r\n' '  ')
             echo "::error title=APK Build Failed::$ERR"
             exit 1
           fi
