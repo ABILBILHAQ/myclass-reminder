@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HAS_RELEASE_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' && 'true' || 'false' }}
+      GRADLE_OPTS: "-Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=3000"
 
     steps:
       - name: Checkout source code
@@ -94,7 +95,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if ! flutter build apk --release 2>&1 | tee build_apk.log; then
+          SUCCESS=0
+          for ATTEMPT in 1 2 3; do
+            echo "=== APK Build Attempt $ATTEMPT ==="
+            if flutter build apk --release 2>&1 | tee build_apk.log; then
+              SUCCESS=1
+              break
+            fi
+            echo "Attempt $ATTEMPT failed; waiting 15s before retry..."
+            sleep 15
+          done
+          if [ "$SUCCESS" -ne 1 ]; then
             ERR=$(awk '/What went wrong:/,/^BUILD FAILED/' build_apk.log | head -n 40 | tr '\r\n' '  ')
             [ -z "$ERR" ] && ERR=$(tail -n 40 build_apk.log | tr '\r\n' '  ')
             echo "::error title=APK Build Failed::$ERR"
