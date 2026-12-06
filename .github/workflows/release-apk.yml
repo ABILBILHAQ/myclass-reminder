@@ -1,0 +1,142 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build & Publish MyClass-Reminder.apk
+    runs-on: ubuntu-latest
+    env:
+      HAS_RELEASE_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' && 'true' || 'false' }}
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Install SQLite library for unit & widget tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Set up Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache persistent fallback keystore
+        if: ${{ env.HAS_RELEASE_KEYSTORE != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: myclass-reminder-keystore-v1
+
+      - name: Ensure signing keystore is ready
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
+              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=MyClass Reminder,O=MyClass,C=ID"
+          fi
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze
+
+      - name: Run automated tests
+        run: flutter test
+
+      - name: Build release APK
+        run: |
+          flutter build apk --release
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/MyClass-Reminder.apk
+
+      - name: Upload APK to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyClass-Reminder-APK
+          path: dist/MyClass-Reminder.apk
+          if-no-files-found: error
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VER=$(grep -E '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+            TAG="v${VER}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: MyClass Reminder ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          make_latest: 'true'
+          files: dist/MyClass-Reminder.apk
+          body: |
+            ## 📲 Unduh Aplikasi Android — MyClass Reminder (${{ steps.meta.outputs.tag }})
+
+            Klik berkas **`MyClass-Reminder.apk`** pada bagian **Assets** di bawah untuk mengunduh dan memasang aplikasi di HP Android Anda.
+
+            ### Cara Instalasi oleh Pengguna
+            1. Unduh **`MyClass-Reminder.apk`** di HP Android.
+            2. Buka berkas APK yang telah diunduh (izinkan *Install unknown apps / Sumber tidak dikenal* bila diminta browser/file manager).
+            3. Buka aplikasi **MyClass Reminder**, lalu ketuk **Izinkan Notifikasi** dan aktifkan izin **Alarm & pengingat** agar notifikasi muncul tepat waktu sebelum kelas dimulai.
+
+            ### Link Download Langsung (Bisa Dibagikan ke User / Dibuat QR Code)
+            `https://github.com/${{ github.repository }}/releases/latest/download/MyClass-Reminder.apk`
+
+      - name: Write download link to Actions Summary
+        run: |
+          {
+            echo "### ✅ APK Berhasil Dibuat & Dirilis!"
+            echo "- **Halaman Rilis**: https://github.com/${{ github.repository }}/releases/latest"
+            echo "- **Link Download Langsung User**: https://github.com/${{ github.repository }}/releases/latest/download/MyClass-Reminder.apk"
+          } >> "$GITHUB_STEP_SUMMARY"
